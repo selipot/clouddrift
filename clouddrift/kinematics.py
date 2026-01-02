@@ -936,3 +936,94 @@ def spin(
     s = (u * dv - v * du) / (2 * dt * kinetic_energy(u, v))
 
     return np.swapaxes(s, time_axis, -1)
+
+def eddies_from_positions(
+    longitude: np.ndarray,
+    latitude: np.ndarray,
+    time: np.ndarray,
+    ridge_limit: str = "non-inertial",
+    time_axis: int = -1,
+) -> tuple[np.ndarray, np.ndarray]:
+    """extract eddies from positions along a trajectory.
+
+    Parameters
+    ----------
+    longitude : np.ndarray
+        Longitude in degrees.
+    latitude : np.ndarray
+        Latitude in degrees.
+    time : np.ndarray
+        Time in seconds.
+    time_axis : int, optional
+        Axis along which the time varies (default is -1)
+    ridge_limit : str, optional
+        Limitation for eddy extraction (default is "non-inertial")
+
+    Returns
+    -------
+    xr.Dataset
+        Dataset containing eddies data as ragged arrays with all interpolated values
+        and calculated properties for each "eddy event":
+        - 'time': time values for each eddy 
+        - 'latitude': latitude values for each eddy
+        - 'longitude': longitude values for each eddy
+        - 'frequency': frequency values for each eddy
+        - 'inst_frequency': instantaneous frequency for each eddy
+        - 'inst_frequency_derivative': instantaneous frequency derivative for each eddy
+        - 'ridge_quantity': ridge quantity values for each eddy
+        - 'rowsize': number of points in each eddy event
+        - 'ridge_length': length of each eddy event in periods
+    """
+    # apply morse_spherical_wavelet_transform from the wavelet module
+    # then apply ridge_analysis from the ridges module on the positive and negative rotary
+    # components
+
+    from clouddrift.sphere import EARTH_RADIUS_METERS
+    from clouddrift.wavelet import morse_spherical_wavelet_transform
+    from clouddrift.ridges import ridge_analysis
+
+    gamma = 3
+    beta = 2
+    
+    # Generate logarithmically spaced frequencies for analysis
+    freqs = morse_logspace_freq(gamma, beta, len(time), density=4)
+
+    wxh, wyh = morse_spherical_wavelet_transform(
+        latitude,
+        longitude,
+        gamma,
+        beta,
+        freqs,
+        boundary="mirror",
+        radius=EARTH_RADIUS_METERS / 1e3)
+    
+    from numpy.lib.scimath import sqrt
+    wavelet_plus =  (wxh + 1j*wyh) / sqrt(2) 
+    wavelet_minus = (wxh - 1j*wyh) / sqrt(2) 
+
+    dw = np.abs(wavelet_plus) - np.abs(wavelet_minus)
+    # define a mask where dw is positive and negative
+    mask_plus = dw >= 0
+    mask_minus = dw < 0
+
+    amplitude_threshold = 1.0
+
+    ridges_plus = ridge_analysis(
+        wavelet_plus,
+        freqs=freqs,
+        t=time,
+        ridge_type="amplitude",
+        amplitude_threshold=amplitude_threshold,
+        min_ridge_size=5,
+        max_gap=2
+    )
+
+    ridges_minus = ridge_analysis(
+        wavelet_minus,
+        freqs=freqs,
+        t=time,
+        ridge_type="amplitude",
+        amplitude_threshold=amplitude_threshold,
+        min_ridge_size=5,
+        max_gap=2
+    )
